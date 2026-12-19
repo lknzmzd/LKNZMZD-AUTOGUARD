@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {core as c} from './core.mjs';
+function fixture(){
+ const s=c.empty();
+ s.vehicles=[{id:'a',name:'Vehicle A',odometer:100},{id:'b',name:'Vehicle B',odometer:200}];
+ s.expenses=[{id:'e1',vehicleId:'a',date:'2026-01-31',category:'Maintenance',cents:10000,note:'Service',serviceKm:120,workshop:'Garage'},{id:'e2',vehicleId:'a',date:'2026-02-01',category:'Insurance',cents:30000,note:'Insurance'},{id:'e3',vehicleId:'b',date:'2026-01-10',category:'Tax',cents:4000,note:'Tax'}];
+ s.fuel=[{id:'f',vehicleId:'a',date:'2026-01-10',odometer:110,milliliters:50000,cents:8000,full:true}];
+ s.reminders=[{id:'r',vehicleId:'a',title:'Service',dueDate:'2026-01-01',dueKm:100,done:false,repeatMonths:1,repeatKm:1000}];
+ return s;
+}
+test('v1 migration preserves records and highest fuel mileage',()=>{const s=fixture();s.version=1;const next=c.migrate(s);assert.equal(next.version,2);assert.equal(next.vehicles[0].odometer,110);assert.equal(next.expenses.length,3);assert.equal(next.reminders[0].repeatKm,undefined);assert.equal(s.version,1);assert.equal(s.vehicles[0].odometer,100)});
+test('migration rejects unknown schema and malformed legacy records',()=>{assert.throws(()=>c.migrate({version:3}));assert.throws(()=>c.migrate({...fixture(),version:1,fuel:[null]}))});
+test('migration rejects zero-cost invalid v1 expense',()=>{const s=fixture();s.version=1;s.expenses[0].cents=0;assert.throws(()=>c.migrate(s))});
+test('v2 import validates service metadata',()=>{const s=fixture();s.expenses[1].serviceKm=100;assert.throws(()=>c.migrate(s))});
+test('zero-cost service accepted but zero insurance rejected',()=>{const s=fixture();s.expenses[0].cents=0;c.validate(s);s.expenses[1].cents=0;assert.throws(()=>c.validate(s))});
+test('comma decimal input, exact cents and liters',()=>{assert.equal(c.money('12,34'),1234);assert.equal(c.liters('42,125'),42125);assert.equal(c.money('0',true),0);assert.throws(()=>c.money('1,234.56'))});
+test('service mileage updates current mileage',()=>assert.equal(c.summary(fixture(),'a').odometer,120));
+test('monthly report counts service once, filters month and vehicle',()=>{const r=c.report(fixture(),'a','2026-01');assert.equal(r.total,18000);assert.equal(r.totals.Maintenance,10000);assert.equal(r.totals.Fuel,8000);assert.equal(r.entries,2);assert.equal(r.fuelMl,50000)});
+test('monthly report matches lifetime across months',()=>{const s=fixture();assert.equal(c.report(s,'a','2026-01').total+c.report(s,'a','2026-02').total,c.summary(s,'a').total)});
+test('empty month and invalid month',()=>{assert.equal(c.report(fixture(),'a','2026-03').total,0);assert.throws(()=>c.report(fixture(),'a','2026-13'));assert.throws(()=>c.report(fixture(),'missing','2026-01'))});
+test('month-end rollover including leap year',()=>{assert.equal(c.addMonths('2026-01-31',1),'2026-02-28');assert.equal(c.addMonths('2024-01-31',1),'2024-02-29');assert.equal(c.addMonths('2026-12-31',2),'2027-02-28')});
+test('recurring deadline rolls from completion and current mileage',()=>{const s=fixture(),next=c.completeReminder(s,'r','2026-01-31','next');assert.equal(s.reminders[0].done,false);assert.equal(next.reminders[0].completedDate,'2026-01-31');assert.equal(next.reminders[0].completedKm,120);assert.equal(next.reminders[1].dueDate,'2026-02-28');assert.equal(next.reminders[1].dueKm,1120);assert.equal(next.reminders[1].done,false)});
+test('date-only and mileage-only recurrence',()=>{let s=fixture();s.reminders[0].dueKm=null;s.reminders[0].repeatKm=null;assert.equal(c.completeReminder(s,'r','2026-01-31','n').reminders[1].dueKm,null);s=fixture();s.reminders[0].dueDate=null;s.reminders[0].repeatMonths=null;assert.equal(c.completeReminder(s,'r','2026-01-31','n').reminders[1].dueDate,null)});
+test('completing same reminder twice or reopening recurring history rejected',()=>{const s=c.completeReminder(fixture(),'r','2026-01-31','next');assert.throws(()=>c.completeReminder(s,'r','2026-01-31','next2'));assert.throws(()=>c.reopenReminder(s,'r'))});
+test('one-time reminder can be reopened without duplicate occurrence',()=>{const s=fixture();delete s.reminders[0].repeatMonths;delete s.reminders[0].repeatKm;const next=c.completeReminder(s,'r','2026-01-31','unused');assert.equal(next.reminders.length,1);const reopen=c.reopenReminder(next,'r');assert.equal(reopen.reminders[0].done,false);assert.equal(reopen.reminders[0].completedDate,undefined)});
+test('mismatched and invalid recurrence rejected',()=>{const s=fixture();s.reminders[0].repeatMonths=null;assert.throws(()=>c.validate(s));s.reminders[0].repeatMonths=0;assert.throws(()=>c.validate(s))});
+test('recurrence overflow and duplicate ID fail atomically',()=>{const s=fixture();s.reminders[0].repeatKm=10000000;assert.throws(()=>c.completeReminder(s,'r','2026-01-31','next'));assert.equal(s.reminders[0].done,false);assert.throws(()=>c.completeReminder(fixture(),'r','2026-01-31','a'))});
+test('duplicate mileage and reversed dates suppress fuel estimate',()=>{const f=fixture().fuel[0];assert.ok(c.consumption([f,{...f,id:'f2'}]).warning);assert.equal(c.consumption([f,{...f,id:'f2',odometer:200,date:'2026-01-01'}]).lPer100,null)});
+test('malicious or inconsistent completion metadata rejected',()=>{const s=fixture();s.reminders[0].completedDate='2026-01-01';assert.throws(()=>c.validate(s))});
