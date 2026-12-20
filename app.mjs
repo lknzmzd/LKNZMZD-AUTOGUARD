@@ -1,6 +1,7 @@
 import {core} from './core.mjs';
+import {validateFinance,ownership,compareScenario} from './finance.mjs';
 const $=id=>document.getElementById(id), key='lknzmzd.autoguard.v1';
-let state=core.empty(),active='',snapshot=null,blocked=false;
+let state=core.empty(),active='',snapshot=null,blocked=false,financeOwner=null,financeDirty=false,scenarioDirty=false;
 const edits=new Map(), uid=()=>crypto.randomUUID();
 const day=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
 const fmt=c=>new Intl.NumberFormat('en-DE',{style:'currency',currency:'EUR'}).format(c/100);
@@ -10,7 +11,7 @@ const km=x=>{if(typeof x!=='string'||!/^\d+$/.test(x))throw Error('Use whole kil
 const optional=x=>x===''?null:km(x);
 const rows=k=>state[k].filter(r=>r.vehicleId===active);
 const today=day();
-try{snapshot=localStorage.getItem(key);if(snapshot!==null){const old=JSON.parse(snapshot);state=core.migrate(old);if(old.version===1)report('Existing records loaded. Your next save upgrades them to the new format.')}}catch{blocked=true;report('Saved data could not be read. Export the original data or import a valid backup before saving.',true)}
+try{snapshot=localStorage.getItem(key);if(snapshot!==null){const old=JSON.parse(snapshot);state=core.migrate(old);if(old.version!==state.version)report('Existing records loaded. Your next save upgrades them to the new format.')}}catch{blocked=true;report('Saved data could not be read. Export the original data or import a valid backup before saving.',true)}
 function persist(next,recover=false){
  if(blocked&&!recover)throw Error('Import a valid backup or reload before making changes.');
  core.validate(next);
@@ -22,6 +23,7 @@ window.addEventListener('storage',e=>{if(e.key===key||e.key===null)report('Data 
 const defs={vehicle:['vehicles','Add vehicle'],expense:['expenses','Add expense'],fuel:['fuel','Log refueling'],reminder:['reminders','Add reminder']};
 function visibility(){
  const service=core.serviceCats.includes($('categories').value),repeat=$('repeat').checked;
+ $('financeExpenseHint').hidden=$('categories').value!=='Finance interest & fees';
  for(const [id,visible] of [['serviceFields',service],['repeatFields',repeat]]){
   $(id).hidden=!visible;for(const input of $(id).querySelectorAll('input'))input.disabled=!visible;
  }
@@ -31,7 +33,7 @@ function reset(id){
  if(form.elements.namedItem('date'))form.elements.date.value=day();
  form.querySelector('[type=submit]').textContent=defs[id][1];form.querySelector('.cancel').hidden=true;visibility();
 }
-const resetAll=()=>Object.keys(defs).forEach(reset);
+const resetAll=()=>{Object.keys(defs).forEach(reset);financeOwner=null;financeDirty=false;scenarioDirty=false};
 function upsert(s,key,row,edit){if(!edit){s[key].push(row);return}const i=s[key].findIndex(x=>x.id===edit);if(i<0)throw Error('Record no longer exists');s[key][i]=row}
 function preserve(s,id){s.vehicles.find(v=>v.id===id).odometer=core.highestMileage(s,id)}
 function bind(id,fn){
@@ -40,12 +42,13 @@ function bind(id,fn){
 }
 bind('vehicle',(d,edit)=>{
  const id=edit||uid(),n=km(d.odometer);
+ if(!edit&&(financeDirty||scenarioDirty||[...edits.keys()].some(k=>k!=='vehicle'))&&!confirm('Add another vehicle and discard unsaved drafts?'))return false;
  if(edit&&n<core.highestMileage(state,id)){
   const candidate=structuredClone(state);candidate.vehicles.find(v=>v.id===id).odometer=n;
   if(core.highestMileage(candidate,id)>n)throw Error('Correct higher historical mileage entries first.');
   if(!confirm('Reduce current odometer? Do this only to correct an error.'))return false;
  }
- mutate(s=>upsert(s,'vehicles',{id,name:d.name.trim(),odometer:n},edit));
+ mutate(s=>upsert(s,'vehicles',{...(edit?s.vehicles.find(v=>v.id===id):{}),id,name:d.name.trim(),odometer:n},edit));
  if(active!==id){active=id;for(const name of ['expense','fuel','reminder'])reset(name)}
 });
 bind('expense',(d,edit)=>{
@@ -80,7 +83,7 @@ function startEdit(id,r){
 }
 $('editVehicle').onclick=()=>{const v=state.vehicles.find(v=>v.id===active);if(v)startEdit('vehicle',v)};
 $('deleteVehicle').onclick=()=>{const v=state.vehicles.find(v=>v.id===active);if(!v||!confirm('Delete '+v.name+' and all its expenses, fuel logs and reminders? This cannot be undone without a backup.'))return;try{mutate(s=>{s.vehicles=s.vehicles.filter(x=>x.id!==v.id);for(const k of ['expenses','fuel','reminders'])s[k]=s[k].filter(x=>x.vehicleId!==v.id)});resetAll();active=state.vehicles[0]?.id||'';render();report('Vehicle deleted.')}catch(e){report(e.message,true)}};
-$('active').onchange=e=>{if(edits.size&&!confirm('Switch vehicle and discard unsaved edits?')){e.target.value=active;return}active=e.target.value;resetAll();render()};
+$('active').onchange=e=>{if((edits.size||financeDirty||scenarioDirty)&&!confirm('Switch vehicle and discard unsaved edits and scenario inputs?')){e.target.value=active;return}active=e.target.value;resetAll();render()};
 $('categories').replaceChildren(...core.cats.map(c=>new Option(c,c)));
 $('expenseFilter').append(...core.cats.map(c=>new Option(c,c)));
 $('categories').onchange=visibility;$('repeat').onchange=visibility;
@@ -108,15 +111,93 @@ function reports(m){
  list('attention',due.slice(0,5),r=>({title:r.title,detail:[r.dueDate,r.dueKm!=null?num(r.dueKm)+' km':null].filter(Boolean).join(' · '),status:core.reminderStatus(r,day(),m.odometer)}),()=>[],'No due or upcoming reminders.');
  if(due.length>5)$('attention').append(node('li','+'+(due.length-5)+' more reminders','muted'));
 }
+const euroPerKm=value=>value===null?'Not available':new Intl.NumberFormat('en-DE',{style:'currency',currency:'EUR',minimumFractionDigits:2,maximumFractionDigits:3}).format(value/100)+'/km';
+const amountOrNA=value=>value===null?'Not available':fmt(value);
+const percent=value=>value===null?'Not available':value.toFixed(1)+'%';
+function detailRows(pairs){
+ const dl=node('dl','','finance-details');for(const [label,value] of pairs){const row=node('div','','finance-row');row.append(node('dt',label),node('dd',value));dl.append(row)}return dl;
+}
+function hero(label,value,detail){
+ const el=node('div','','finance-hero');el.append(node('small',label),node('strong',value));if(detail)el.append(node('p',detail,'muted'));return el;
+}
+function reloadFinanceProfile(){
+ const f=$('financeProfile');f.reset();$('financeProfileStatus').textContent='';
+ f.elements.purchaseDate.max=day();f.elements.valuationDate.max=day();
+ const v=state.vehicles.find(x=>x.id===active),p=v?.finance;
+ if(p){for(const [name,value] of Object.entries({purchaseDate:p.purchaseDate,purchaseKm:p.purchaseKm,purchasePrice:(p.purchaseCents/100).toFixed(2),valuationDate:p.valuationDate,valuationKm:p.valuationKm,estimatedValue:(p.valueCents/100).toFixed(2)}))f.elements.namedItem(name).value=value}
+ else if(v){f.elements.valuationDate.value=day();f.elements.valuationKm.value=core.highestMileage(state,active)}
+ $('clearFinance').hidden=!p;financeDirty=false;financeOwner=active;
+}
+function resetScenario(){
+ $('scenario').reset();scenarioDirty=false;$('scenarioResults').replaceChildren(node('p','Enter both scenarios to compare modeled economic cost.','muted'));
+}
+$('financeProfile').oninput=()=>{financeDirty=true;$('financeProfileStatus').textContent=''};
+$('scenario').oninput=()=>{scenarioDirty=true;$('scenarioResults').replaceChildren(node('p','Inputs changed. Compare scenarios again to refresh the results.','muted'))};
+$('resetFinance').onclick=()=>reloadFinanceProfile();
+$('resetScenario').onclick=resetScenario;
+$('openFinance').onclick=()=>showView('financeView');
+$('financeProfile').onsubmit=e=>{
+ e.preventDefault();
+ try{
+  if(!active||financeOwner!==active)throw Error('Select a vehicle first');
+  const d=Object.fromEntries(new FormData(e.target)),p=validateFinance({purchaseDate:d.purchaseDate,purchaseKm:km(d.purchaseKm),purchaseCents:core.money(d.purchasePrice),valuationDate:d.valuationDate,valuationKm:km(d.valuationKm),valueCents:core.money(d.estimatedValue,true)});
+  if(p.valuationDate>day())throw Error('Valuation date must not be in the future');
+  mutate(s=>{
+   preserve(s,active);const v=s.vehicles.find(v=>v.id===active);v.finance=p;v.odometer=Math.max(v.odometer,p.valuationKm);
+  });
+  reloadFinanceProfile();render();report('Ownership profile saved locally.');
+ }catch(err){report(err.message,true);$('financeProfileStatus').textContent=err.message}
+};
+$('clearFinance').onclick=()=>{
+ if(!confirm('Remove the purchase and valuation profile? Service and expense records will remain.'))return;
+ try{mutate(s=>{preserve(s,active);delete s.vehicles.find(v=>v.id===active).finance});reloadFinanceProfile();render();report('Ownership profile removed.')}catch(err){report(err.message,true)}
+};
+$('scenario').onsubmit=e=>{
+ e.preventDefault();
+ try{
+  const d=Object.fromEntries(new FormData(e.target)),p={months:km(d.months)};
+  for(const key of ['saleNow','keepEnd','keepMonthly','keepOneOff','replacementPrice','replacementEnd','replacementMonthly','replacementOneOff'])p[key]=core.money(d[key],key!=='replacementPrice');
+  const r=compareScenario(p),grid=node('div','','scenario-grid');
+  grid.append(hero('Keep · modeled cost',fmt(r.keepCents)),hero('Replace · modeled cost',fmt(r.replaceCents)));
+  const summary=r.lower==='equal'?'Modeled costs are equal.':(r.lower==='keep'?'Keeping':'Replacing')+' costs '+fmt(Math.abs(r.differenceCents))+' less under these assumptions.';
+  $('scenarioResults').replaceChildren(node('p',r.months+'-month horizon','muted'),grid,node('p',summary),
+   detailRows([['Keep: estimated value loss',fmt(r.keepValueLoss)],['Keep: future running / one-time costs',fmt(r.keepOperating)],['Replace: estimated value loss',fmt(r.replaceValueLoss)],['Replace: future running / one-time costs',fmt(r.replaceOperating)],['Replacement purchase minus sale proceeds',fmt(r.upfrontNetCents)]]),
+   node('p','The purchase-minus-sale figure excludes one-time costs and loan balances. A negative figure is cash released. This is a scenario comparison, not a recommendation.','muted'));
+ }catch(err){$('scenarioResults').replaceChildren(node('p',err.message,'warning'))}
+};
+function renderFinance(){
+ if(financeOwner!==active){reloadFinanceProfile();resetScenario()}
+ $('financeProfileStatus').textContent='';
+ const asOf=day(),r=ownership(state,active,asOf);
+ $('financeTeaser').textContent=!r?'Add purchase and resale estimates to calculate ownership cost.':r.unavailable?r.unavailable:'Estimated cost through '+r.valuationDate+': '+fmt(r.ownershipCents);
+ $('financePeriod').textContent=r&&!r.unavailable?r.purchaseDate+' to '+r.valuationDate+' · '+num(r.distance)+' km · '+num(r.days)+' elapsed days':'';
+ const result=$('financeResults');
+ if(!r||r.unavailable)result.replaceChildren(node('p',r?.unavailable||'Save an ownership profile to calculate cost.','muted'));
+ else{
+  result.replaceChildren(hero('Estimated ownership cost',fmt(r.ownershipCents),'Recorded cost + estimated depreciation'),
+   detailRows([['Purchase price',fmt(r.purchaseCents)],['Estimated resale value',fmt(r.valueCents)],['Estimated depreciation',fmt(r.depreciationCents)],['Recorded expenses + fuel',fmt(r.recordedCents)],['Fuel',fmt(r.fuelCents)],['Maintenance',fmt(r.maintenanceCents)],['Repairs',fmt(r.repairCents)],['Finance interest & fees',fmt(r.financeCents)],['Other expenses',fmt(r.expenseCents-r.maintenanceCents-r.repairCents-r.financeCents)],['Recorded transactions',num(r.entries)],['Estimated cost per km',euroPerKm(r.centsPerKm)],['Average monthly cost',amountOrNA(r.monthlyCents)],['Annualized cost',amountOrNA(r.annualCents)],['Repairs / purchase price',percent(r.repairToPurchase)],['Service / recorded spending',percent(r.serviceShare)]]));
+  if(r.days<30)result.append(node('p','Monthly and annualized estimates require at least 30 elapsed days.','muted'));
+  if(r.mileageConflict)result.append(node('p','Logged fuel or service mileage conflicts with the purchase/valuation readings. Cost per km is withheld.','warning'));
+  if(r.valuationAgeDays>0)result.append(node('p','Valuation is '+num(r.valuationAgeDays)+' days old. Expenses after the valuation date are excluded.','muted'));
+ }
+ const comparison=$('vehicleComparison');comparison.replaceChildren();
+ for(const v of state.vehicles){
+  const c=ownership(state,v.id,asOf),card=node('article','','comparison-card');card.append(node('h3',v.name));
+  if(!c||c.unavailable)card.append(node('p',c?.unavailable||'No ownership profile','muted'));
+  else card.append(node('p',c.purchaseDate+' to '+c.valuationDate+' · '+num(c.distance)+' km','muted'),detailRows([['Estimated total',fmt(c.ownershipCents)],['Cost per km',euroPerKm(c.centsPerKm)],['Average / month',amountOrNA(c.monthlyCents)],['Annualized',amountOrNA(c.annualCents)],['Recorded repairs',fmt(c.repairCents)]]));
+  comparison.append(card);
+ }
+}
 function render(){
  if(!state.vehicles.some(v=>v.id===active))active=state.vehicles[0]?.id||'';
  $('active').replaceChildren(...state.vehicles.map(v=>new Option(v.name,v.id)));$('active').value=active;
- for(const id of ['workspace','activeWrap','garageActions'])$(id).hidden=!active;if(!active)return;
+ for(const id of ['workspace','activeWrap','garageActions'])$(id).hidden=!active;if(!active){financeOwner=null;financeDirty=false;scenarioDirty=false;return;}
  const m=core.summary(state,active);
  $('metrics').replaceChildren(...[['Recorded costs',fmt(m.total)],['Fuel',fmt(m.fuel)],['Other expenses',fmt(m.expenses)],['Odometer',num(m.odometer)+' km'],['Fuel economy',m.lPer100===null?'Not enough data':m.lPer100.toFixed(2)+' L/100 km']].map(([label,value])=>{const el=node('div',label,'metric');el.append(node('strong',value));return el}));
  $('fuelWarning').hidden=!m.warning;$('fuelWarning').textContent=m.warning||'';
  $('fuelDetails').textContent=m.warning||(m.segments?m.segments+' measured full-tank intervals · '+num(m.km)+' km':'At least two accurately logged full tanks are needed.');
  reports(m);
+ renderFinance();
  const expenses=rows('expenses').sort((a,b)=>b.date.localeCompare(a.date));
  const expDesc=r=>({title:r.note+' · '+fmt(r.cents),detail:[r.date,r.category,r.serviceKm!=null?num(r.serviceKm)+' km':null,r.workshop].filter(Boolean).join(' · ')});
  const expActions=r=>[action('Edit',()=>startEdit('expense',r)),action('Delete',()=>remove(r,'expenses','expense'),'secondary danger')];

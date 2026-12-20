@@ -4,7 +4,7 @@ function runChecks(c){
  const v={id:"v",name:"Demo",odometer:100};
  const s=c.empty();s.vehicles.push(v);
  const f=(id,odo,ml,full)=>({id,vehicleId:"v",date:"2026-01-01",odometer:odo,milliliters:ml,cents:1000,full});
- check("empty state",()=>eq(c.validate(c.empty()).version,2));
+ check("empty state",()=>eq(c.validate(c.empty()).version,3));
  check("valid state",()=>eq(c.validate(s),s));
  check("money exact",()=>eq(c.money("12.34"),1234));
  check("money invalid",()=>rejects(()=>c.money("12.345")));

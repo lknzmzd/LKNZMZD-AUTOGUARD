@@ -9,8 +9,8 @@ function fixture(){
  s.reminders=[{id:'r',vehicleId:'a',title:'Service',dueDate:'2026-01-01',dueKm:100,done:false,repeatMonths:1,repeatKm:1000}];
  return s;
 }
-test('v1 migration preserves records and highest fuel mileage',()=>{const s=fixture();s.version=1;const next=c.migrate(s);assert.equal(next.version,2);assert.equal(next.vehicles[0].odometer,110);assert.equal(next.expenses.length,3);assert.equal(next.reminders[0].repeatKm,undefined);assert.equal(s.version,1);assert.equal(s.vehicles[0].odometer,100)});
-test('migration rejects unknown schema and malformed legacy records',()=>{assert.throws(()=>c.migrate({version:3}));assert.throws(()=>c.migrate({...fixture(),version:1,fuel:[null]}))});
+test('v1 migration preserves records and highest fuel mileage',()=>{const s=fixture();s.version=1;const next=c.migrate(s);assert.equal(next.version,3);assert.equal(next.vehicles[0].odometer,110);assert.equal(next.expenses.length,3);assert.equal(next.reminders[0].repeatKm,undefined);assert.equal(s.version,1);assert.equal(s.vehicles[0].odometer,100)});
+test('migration rejects unknown schema and malformed legacy records',()=>{assert.throws(()=>c.migrate({version:4}));assert.throws(()=>c.migrate({...fixture(),version:1,fuel:[null]}))});
 test('migration rejects zero-cost invalid v1 expense',()=>{const s=fixture();s.version=1;s.expenses[0].cents=0;assert.throws(()=>c.migrate(s))});
 test('v2 import validates service metadata',()=>{const s=fixture();s.expenses[1].serviceKm=100;assert.throws(()=>c.migrate(s))});
 test('zero-cost service accepted but zero insurance rejected',()=>{const s=fixture();s.expenses[0].cents=0;c.validate(s);s.expenses[1].cents=0;assert.throws(()=>c.validate(s))});

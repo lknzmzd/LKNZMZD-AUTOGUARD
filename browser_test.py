@@ -50,7 +50,7 @@ try:
         # Import using file picker plus confirmation.
         page.locator('#import').set_input_files({'name':'legacy.json','mimeType':'application/json','buffer':json.dumps(legacy).encode()})
         expect(page.locator('#notice')).to_contain_text('Backup imported')
-        assert data()['version']==2 and data()['vehicles'][0]['odometer']==1500
+        assert data()['version']==3 and data()['vehicles'][0]['odometer']==1500
         check('v1 backup migrated with preserved mileage')
         page.locator('#month').fill('2026-01')
         expect(page.locator('#monthlyTotal')).to_contain_text('€200.00')
@@ -88,7 +88,29 @@ try:
         page.locator('#fuelList li').filter(has_text='2,000 km').get_by_role('button',name='Delete').click()
         assert data()['vehicles'][0]['odometer']==2000
         check('fuel economy and odometer preserved after log deletion')
+        view('Finance')
+        expect(page.locator('#financeResults')).to_contain_text('Save an ownership profile')
+        fill('financeProfile',purchaseDate='2026-01-01',purchaseKm=1000,purchasePrice=10000,valuationDate='2026-01-31',valuationKm=2000,estimatedValue=8500)
+        save('financeProfile')
+        expect(page.locator('#financeResults')).to_contain_text('€1,725.75')
+        assert data()['vehicles'][0]['finance']['valueCents']==850000
+        click('Edit vehicle');fill('vehicle',name='Renamed legacy vehicle',odometer=2000);save('vehicle')
+        assert data()['vehicles'][0]['finance']['purchaseCents']==1000000
+        check('ownership profile and historical cost survive vehicle edit')
+        fill('scenario',months=36,saleNow=7000,keepEnd=4000,keepMonthly=200,keepOneOff=1000,replacementPrice=14000,replacementEnd=9000,replacementMonthly=150,replacementOneOff=500)
+        save('scenario')
+        expect(page.locator('#scenarioResults')).to_contain_text('Replacing costs €300.00 less')
+        fill('scenario',replacementMonthly=300)
+        expect(page.locator('#scenarioResults')).to_contain_text('Inputs changed')
+        save('scenario');expect(page.locator('#scenarioResults')).to_contain_text('Keeping costs')
+        check('forward economic scenario recalculation')
         fill('vehicle',name='Second vehicle',odometer=25);save('vehicle')
+        view('Finance')
+        expect(page.locator('#financeResults')).to_contain_text('Save an ownership profile')
+        expect(page.locator('#scenarioResults')).to_contain_text('Enter both scenarios')
+        expect(page.locator('#vehicleComparison')).to_contain_text('Renamed legacy vehicle')
+        expect(page.locator('#vehicleComparison')).to_contain_text('Second vehicle')
+        check('finance isolation and garage comparison')
         view('Overview');expect(page.locator('#monthlyTotal')).to_contain_text('€0.00')
         page.locator('#active').select_option('old');expect(page.locator('#monthlyTotal')).to_contain_text('€225.75')
         check('vehicle isolation and switching')
@@ -98,7 +120,8 @@ try:
         check('backup export')
         page.reload();expect(page.locator('#active')).to_have_value('old')
         assert data()['vehicles'][0]['odometer']==2000
-        check('persistence after reload')
+        assert data()['vehicles'][0]['finance']['purchaseCents']==1000000
+        check('financial profile persists after reload')
         # A stale tab must not overwrite a newer write.
         other=context.new_page();other.goto(url)
         other.locator('#vehicle [name=name]').fill('Third vehicle');other.locator('#vehicle [name=odometer]').fill('10');other.locator('#vehicle [type=submit]').click()
@@ -110,10 +133,10 @@ try:
         if os.environ.get('AUTOGUARD_SCREENSHOT'): page.screenshot(path=os.environ['AUTOGUARD_SCREENSHOT'],full_page=True)
         for width in (390,320):
             page.set_viewport_size({'width':width,'height':844})
-            for name in ('Overview','Expenses','Fuel','Maintenance'):
+            for name in ('Overview','Expenses','Fuel','Maintenance','Finance'):
                 view(name)
                 assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'),f'Horizontal overflow: {name} {width}px'
-        check('all four views fit mobile widths')
+        check('all five views fit mobile widths')
         assert not errors,errors
         check('no uncaught browser errors')
         browser.close()

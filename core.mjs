@@ -1,23 +1,24 @@
+import {validateFinance} from './finance.mjs';
 export function createCore(){
  const fail=m=>{throw new Error(m)};
  const obj=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
  const str=(x,max=120)=>typeof x==="string"&&x.trim().length>0&&x.length<=max;
  const int=(x,min=0,max=1000000000)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
  const date=x=>typeof x==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
- const cats=["Maintenance","Repair","Insurance","Tax","Inspection","Parking","Other"];
+ const cats=["Maintenance","Repair","Insurance","Tax","Inspection","Parking","Other","Finance interest & fees"];
  const serviceCats=["Maintenance","Repair"];
  const isService=r=>serviceCats.includes(r.category);
  const recurring=r=>r.repeatMonths!=null||r.repeatKm!=null;
- const empty=()=>({version:2,vehicles:[],expenses:[],fuel:[],reminders:[]});
+ const empty=()=>({version:3,vehicles:[],expenses:[],fuel:[],reminders:[]});
  function validate(s){
-  if(!obj(s)||s.version!==2)fail("Unsupported backup version");
+  if(!obj(s)||s.version!==3)fail("Unsupported backup version");
   const ids=new Set(), vehicleIds=new Set();
   for(const key of ["vehicles","expenses","fuel","reminders"]){
    if(!Array.isArray(s[key])||s[key].length>10000)fail("Invalid "+key);
    for(const r of s[key]){
     if(!obj(r)||!str(r.id,100)||ids.has(r.id))fail("Invalid or duplicate ID");
     ids.add(r.id);
-    if(key==="vehicles"){if(!str(r.name)||!int(r.odometer,0,10000000))fail("Invalid vehicle");vehicleIds.add(r.id);continue;}
+    if(key==="vehicles"){if(!str(r.name)||!int(r.odometer,0,10000000))fail("Invalid vehicle");if(r.finance!=null){validateFinance(r.finance);if(r.finance.valuationKm>r.odometer)fail("Valuation mileage exceeds recorded odometer");}vehicleIds.add(r.id);continue;}
     if(!vehicleIds.has(r.vehicleId))fail("Unknown vehicle");
     if(key==="expenses"&&(!date(r.date)||!cats.includes(r.category)||!int(r.cents,isService(r)?0:1)||!str(r.note,300)))fail("Invalid expense");
     if(key==="expenses"&&r.serviceKm!=null&&(!isService(r)||!int(r.serviceKm,0,10000000)))fail("Invalid service mileage");
@@ -37,22 +38,28 @@ export function createCore(){
  }
  function highestMileage(s,id){
   const v=s.vehicles.find(v=>v.id===id);if(!v)fail("Unknown vehicle");
-  return Math.max(v.odometer,...s.fuel.filter(f=>f.vehicleId===id).map(f=>f.odometer),...s.expenses.filter(e=>e.vehicleId===id&&e.serviceKm!=null).map(e=>e.serviceKm),...s.reminders.filter(r=>r.vehicleId===id&&r.completedKm!=null).map(r=>r.completedKm));
+  return Math.max(v.odometer,v.finance?.valuationKm??0,...s.fuel.filter(f=>f.vehicleId===id).map(f=>f.odometer),...s.expenses.filter(e=>e.vehicleId===id&&e.serviceKm!=null).map(e=>e.serviceKm),...s.reminders.filter(r=>r.vehicleId===id&&r.completedKm!=null).map(r=>r.completedKm));
  }
  function migrate(s){
   if(!obj(s))fail("Invalid backup");
-  if(s.version===2)return validate(s);
-  if(s.version!==1)fail("Unsupported backup version");
+  if(s.version===3)return validate(s);
+  if(s.version!==1&&s.version!==2)fail("Unsupported backup version");
   const fields={vehicles:["id","name","odometer"],expenses:["id","vehicleId","date","category","cents","note"],fuel:["id","vehicleId","date","odometer","milliliters","cents","full"],reminders:["id","vehicleId","title","dueDate","dueKm","done"]};
+  if(s.version===2){
+   fields.expenses.push("serviceKm","workshop");
+   fields.reminders.push("repeatMonths","repeatKm","completedDate","completedKm");
+  }
   const next=empty();
   for(const [key,names] of Object.entries(fields)){
    if(!Array.isArray(s[key])||s[key].length>10000)fail("Invalid "+key);
-   next[key]=s[key].map(r=>{if(!obj(r))fail("Invalid record");return Object.fromEntries(names.map(k=>[k,r[k]]))});
+   next[key]=s[key].map(r=>{if(!obj(r))fail("Invalid record");return Object.fromEntries(names.filter(k=>Object.hasOwn(r,k)).map(k=>[k,r[k]]))});
   }
   validate(next);
-  if(next.expenses.some(e=>e.cents===0))fail("Invalid legacy expense");
+  if(next.expenses.some(e=>e.category==="Finance interest & fees"||(s.version===1&&e.cents===0)))fail("Invalid legacy expense");
   const byId=new Map(next.vehicles.map(v=>[v.id,v]));
   for(const f of next.fuel){const v=byId.get(f.vehicleId);v.odometer=Math.max(v.odometer,f.odometer);}
+  for(const e of next.expenses)if(e.serviceKm!=null){const v=byId.get(e.vehicleId);v.odometer=Math.max(v.odometer,e.serviceKm);}
+  for(const r of next.reminders)if(r.completedKm!=null){const v=byId.get(r.vehicleId);v.odometer=Math.max(v.odometer,r.completedKm);}
   return next;
  }
  function money(x,allowZero=false){if(typeof x==="string")x=x.replace(",",".");if(typeof x!=="string"||!/^\d{1,8}(\.\d{1,2})?$/.test(x))fail("Use a positive amount with up to 2 decimals");const [a,b=""]=x.split(".");const cents=Number(a)*100+Number(b.padEnd(2,"0"));if(!int(cents,allowZero?0:1))fail("Amount out of range");return cents;}
