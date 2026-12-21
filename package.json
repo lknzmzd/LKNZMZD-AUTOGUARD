@@ -1,11 +1,13 @@
 {
   "name": "lknzmzd-autoguard",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node core.test.mjs && node --test upgrade.test.mjs finance.test.mjs app-smoke.test.mjs",
+    "test": "node core.test.mjs && node --test upgrade.test.mjs finance.test.mjs app-smoke.test.mjs purchase.test.mjs",
     "build": "node build.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }
